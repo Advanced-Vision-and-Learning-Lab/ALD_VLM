@@ -3,7 +3,6 @@
 import argparse
 import logging
 import os
-import re
 import sys
 import random
 import json
@@ -27,6 +26,7 @@ from utils.xai import run_xai_analysis
 from utils.roc_plot import save_roc_curve
 from utils.conch_features import FEATURE_VERSION, tokenize_conch, sha256_file
 from utils.mil_models import build_model
+from utils.dataset_config import load_dataset_config
 
 # ==========================================
 # CONFIGURATION & DIRECTORIES
@@ -35,9 +35,10 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(me
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 STANDALONE_DIR = PROJECT_ROOT / "outputs"
-PATCHES_DIR = STANDALONE_DIR / "patches"
-FEATURES_DIR = STANDALONE_DIR / "features_conch_v2"
-PREVIEWS_DIR = STANDALONE_DIR / "previews"
+PROCESSED_DIR = STANDALONE_DIR / "processed"
+PATCHES_DIR = PROCESSED_DIR / "patches"
+FEATURES_DIR = PROCESSED_DIR / "features_conch_v2"
+PREVIEWS_DIR = PROCESSED_DIR / "previews"
 
 for d in [PATCHES_DIR, FEATURES_DIR, PREVIEWS_DIR]:
     d.mkdir(parents=True, exist_ok=True)
@@ -77,10 +78,6 @@ def set_seed(seed=42):
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(seed)
 
-def parse_subject_id(filename):
-    m = re.search(r"Coh[a-zA-Z0-9]+_(\d+)_", filename)
-    return m.group(1) if m else "UNKNOWN"
-
 # ==========================================
 # TISSUE PROCESSING & PATCH EXTRACTION
 # ==========================================
@@ -116,7 +113,7 @@ def generate_tissue_mask(slide, thumb_factor=32):
     final_mask = (eroded_macro_mask == 1) & is_actual_tissue
     return final_mask, thumb_arr, valid_contours
     
-def generate_slide_preview(slide, slide_name, subject_id, thumb_factor=32):
+def generate_slide_preview(slide, subject_id, thumb_factor=32):
     original_path = PREVIEWS_DIR / f"{subject_id}_original.png"
     processed_path = PREVIEWS_DIR / f"{subject_id}_bg_removed.png"
     
@@ -131,20 +128,19 @@ def generate_slide_preview(slide, slide_name, subject_id, thumb_factor=32):
     processed_thumb[~mask] = [255, 255, 255] 
     plt.imsave(processed_path, processed_thumb)
     
-def _extract_patches_worker(slide_path):
-    slide_name = Path(slide_path).name
-    subject_id = parse_subject_id(slide_name)
+def _extract_patches_worker(subject_slide):
+    subject_id, slide_path = subject_slide
     out_pt = PATCHES_DIR / f"{subject_id}_patches.pt"
     
     slide = openslide.OpenSlide(str(slide_path))
     thumb_factor = 32
     
     if out_pt.exists(): 
-        generate_slide_preview(slide, slide_name, subject_id, thumb_factor)
+        generate_slide_preview(slide, subject_id, thumb_factor)
         slide.close()
         return
     
-    generate_slide_preview(slide, slide_name, subject_id, thumb_factor)
+    generate_slide_preview(slide, subject_id, thumb_factor)
     mask, _, _ = generate_tissue_mask(slide, thumb_factor)
     
     Wl, Hl = slide.level_dimensions[LEVEL]
@@ -191,7 +187,6 @@ def _extract_patches_worker(slide_path):
         torch.save({
             "coords": torch.stack(kept_coords),
             "subject_id": subject_id,
-            "slide_name": slide_name
         }, out_pt)
     else:
         slide.close()
@@ -202,11 +197,12 @@ def _extract_patches_worker(slide_path):
 # ==========================================
 # FEATURE EXTRACTION
 # ==========================================
-def run_feature_extraction(device, valid_subjects, subject_meta):
+def run_feature_extraction(device, valid_subjects, subject_meta, raw_wsis_map):
     conch_checkpoint = PROJECT_ROOT / "models" / "CONCH" / "pytorch_model.bin"
     manifest_path = FEATURES_DIR / "extraction_manifest.json"
     expected = {
         "feature_version": FEATURE_VERSION,
+        "dataset_config_sha256": sha256_file(PROJECT_ROOT / "dataset/dataset.local.json"),
         "checkpoint_sha256": sha256_file(conch_checkpoint),
         "prompts": BAG_PROMPTS,
         "patch_size": PATCH_SIZE,
@@ -265,7 +261,6 @@ def run_feature_extraction(device, valid_subjects, subject_meta):
         logging.info("All visual features already extracted. Proceeding to training.")
         return
 
-    raw_wsis_dir = PROJECT_ROOT / "dataset" / "raw_wsis"
     pt_files = [PATCHES_DIR / f"{s}_patches.pt" for s in valid_subjects if (PATCHES_DIR / f"{s}_patches.pt").exists()]
     
     for pt_path in tqdm(pt_files, desc="Extracting Image Features"):
@@ -275,9 +270,7 @@ def run_feature_extraction(device, valid_subjects, subject_meta):
         data = torch.load(pt_path, map_location="cpu", weights_only=False)
         coords = data["coords"]
         subj_id = data["subject_id"]
-        slide_filename = data["slide_name"]
-        
-        slide_path = raw_wsis_dir / slide_filename
+        slide_path = raw_wsis_map[subj_id]
         if not len(coords):
             raise ValueError(f"No retained patches for {subj_id}.")
         dataset = WSIPatchDataset(slide_path=slide_path, coords=coords, patch_size=PATCH_SIZE, level=LEVEL, preprocess=processor)
@@ -329,54 +322,9 @@ if __name__ == "__main__":
     args.accum_steps = args.shots * 2
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
 
-    RAW_SUBJECTS = """
-    10095 Rhesus 7a M ND
-    10093 Rhesus 7a M ND
-    10094 Rhesus 7a M ND
-    10096 Rhesus 7a M ND
-    10088 Rhesus 7a M HD
-    10097 Rhesus 7a M HD
-    10091 Rhesus 7a M VHD
-    10098 Rhesus 7a M VHD
-    10087 Rhesus 7a M BD
-    10089 Rhesus 7a M LD
-    10090 Rhesus 7a M LD
-    10092 Rhesus 7a M LD
-    10185 Rhesus 7b M LD
-    10182 Rhesus 7b M ND
-    10085 Rhesus 7b M LD
-    10083 Rhesus 7b M LD
-    10183 Rhesus 7b M ND
-    10082 Rhesus 7b M HD
-    10184 Rhesus 7b M ND
-    10084 Rhesus 7b M LD
-    10086 Rhesus 7b M BD
-    10079 Rhesus 6a F VHD
-    10080 Rhesus 6a F VHD
-    10069 Rhesus 6a F VHD
-    10068 Rhesus 6a F ND
-    10070 Rhesus 6a F VHD
-    10076 Rhesus 6a F ND
-    10071 Rhesus 6a F ND
-    10078 Rhesus 6a F VHD
-    10188 Rhesus 6b F ND
-    10186 Rhesus 6b F ND
-    10187 Rhesus 6b F ND
-    10077 Rhesus 6b F LD
-    10075 Rhesus 6b F HD
-    10074 Rhesus 6b F LD
-    10073 Rhesus 6b F VHD
-    10072 Rhesus 6b F LD
-    """
-
-    SUBJECT_META, ND_POOL, D_POOL = {}, [], []
-    for line in RAW_SUBJECTS.strip().split('\n'):
-        parts = line.strip().split()
-        if len(parts) >= 5:
-            subj_id, cohort, cat = parts[0], parts[2], parts[4]
-            SUBJECT_META[subj_id] = {"category": cat, "cohort": cohort, "sex": parts[3]}
-            if cat == "ND": ND_POOL.append(subj_id)
-            else: D_POOL.append(subj_id)
+    SUBJECT_META, all_raw_wsis, _ = load_dataset_config(PROJECT_ROOT)
+    ND_POOL = [sid for sid, meta in SUBJECT_META.items() if meta["category"] == "ND"]
+    D_POOL = [sid for sid, meta in SUBJECT_META.items() if meta["category"] != "ND"]
 
     if args.dataset_pct < 1.0:
         rng = random.Random(42)  
@@ -387,10 +335,9 @@ if __name__ == "__main__":
         logging.info(f"Subsampled Dataset ({args.dataset_pct*100}%): {nd_keep} ND and {d_keep} D subjects.")
 
     valid_subjects = sorted(ND_POOL + D_POOL)
-    selected_svs_filenames = [f"Coh{SUBJECT_META[s]['cohort']}_{s}_Nx_Liver_HE.svs" for s in valid_subjects]
-    raw_wsis = {parse_subject_id(f): PROJECT_ROOT / "dataset" / "raw_wsis" / f for f in selected_svs_filenames}
+    raw_wsis = {sid: all_raw_wsis[sid] for sid in valid_subjects}
 
-    SHARED_SPLITS_DIR = STANDALONE_DIR / "shared_splits"
+    SHARED_SPLITS_DIR = PROCESSED_DIR / "shared_splits"
     SHARED_SPLITS_DIR.mkdir(parents=True, exist_ok=True)
     SPLITS_JSON_PATH = SHARED_SPLITS_DIR / f"dataset_splits_{args.shots}shot_{args.iterations}iter_{int(args.dataset_pct*100)}pct.json"
     
@@ -405,12 +352,13 @@ if __name__ == "__main__":
         "args": {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()},
         "feature_version": FEATURE_VERSION,
         "data_condition": "raw",
+        "dataset_config_sha256": sha256_file(PROJECT_ROOT / "dataset/dataset.local.json"),
         "split_sha256": sha256_file(SPLITS_JSON_PATH),
         "checkpoint_sha256": sha256_file(PROJECT_ROOT / "models/CONCH/pytorch_model.bin"),
         "torch_version": torch.__version__,
         "transformers_version": importlib.metadata.version("transformers"),
         "sources": {name: sha256_file(PROJECT_ROOT / name) for name in
-                    ("demo.py", "utils/train_eval.py", "utils/mil_models.py", "utils/conch_features.py", "utils/xai.py")},
+                    ("demo.py", "utils/train_eval.py", "utils/mil_models.py", "utils/conch_features.py", "utils/xai.py", "utils/dataset_config.py")},
         "subjects": SUBJECT_META,
     }
     config_path = DYNAMIC_RESULTS_DIR / "run_config.json"
@@ -431,9 +379,9 @@ if __name__ == "__main__":
 
     logging.info("Starting Processing Pipeline...")
     with ProcessPoolExecutor(max_workers=4) as ex:
-        list(tqdm(ex.map(_extract_patches_worker, list(raw_wsis.values())), total=len(raw_wsis)))
+        list(tqdm(ex.map(_extract_patches_worker, list(raw_wsis.items())), total=len(raw_wsis)))
         
-    run_feature_extraction(device, valid_subjects, SUBJECT_META)
+    run_feature_extraction(device, valid_subjects, SUBJECT_META, raw_wsis)
     bag_embeddings = np.load(FEATURES_DIR / "bag_embeddings_mean.npy")
 
     flat_val_baccs, flat_test_baccs, flat_test_aucs, flat_test_f1s, flat_epochs = [], [], [], [], []

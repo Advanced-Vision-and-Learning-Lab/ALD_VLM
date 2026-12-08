@@ -33,9 +33,13 @@ demo.py                         # Feature extraction, training, and evaluation
 utils/                          # Models, losses, data loading, and visualization
 ```
 
-The subject metadata in `demo.py` specifies the 37-animal cohort. Slide filenames
-must include the cohort and subject ID, for example
-`Coh7a_10091_Nx_Liver_HE.svs`. Preprocessing selects the left half of each slide,
+Subject metadata and slide paths are loaded from the local
+`dataset/dataset.local.json` configuration, which is excluded from Git. Use
+`dataset/dataset.example.json` as the format guide; its entries are fictional
+and must be replaced with the full cohort. Keep each `subject_001`-style
+ID stable across runs. Code, logs, splits, and output metadata use these
+subject IDs; slide files remain in `dataset/raw_wsis/`.
+Preprocessing selects the left half of each slide,
 filters tissue patches, and extracts 512-dimensional CONCH features. Physical
 patches are 224 × 224 pixels at level 0; the encoder's supplied transform resizes
 them to 448 × 448. Text inputs use CONCH's 128-position tokenization.
@@ -69,8 +73,11 @@ source hashes, metrics, predictions, checkpoints, learning curves, and ROC curve
 Attention-based models also produce whole-slide visualizations unless
 `--skip_xai` is specified.
 
-Feature caches are stored in `outputs/features_conch_v2/` with extraction
-metadata. Saved subject splits are reused across methods. Configuration checks
+Feature caches and saved splits are stored under `outputs/processed/`.
+The local dataset configuration is required to run experiments and is not
+included in the repository. Existing
+results are retained; use a new `--results_root` when rerunning after source
+changes. Saved subject splits are reused across methods. Configuration checks
 prevent incompatible experiments from overwriting existing results.
 
 Reported metrics are balanced accuracy, ROC AUC, and F1 score. Summary files

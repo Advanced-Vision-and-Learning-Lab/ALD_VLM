@@ -1,0 +1,19 @@
+{
+  "preview_subject": "subject_001",
+  "subjects": [
+    {
+      "subject_id": "subject_001",
+      "slide_filename": "example_slide_A.svs",
+      "category": "ND",
+      "cohort": "example_cohort",
+      "sex": "M"
+    },
+    {
+      "subject_id": "subject_002",
+      "slide_filename": "example_slide_B.svs",
+      "category": "HD",
+      "cohort": "example_cohort",
+      "sex": "F"
+    }
+  ]
+}

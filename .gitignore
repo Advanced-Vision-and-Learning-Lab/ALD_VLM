@@ -2,6 +2,7 @@
 models/CONCH/
 models/cache_for_HF/
 dataset/raw_wsis/
+dataset/*.local.json
 outputs/
 # Hugging Face cache
 cache_for_HF/
@@ -26,7 +27,8 @@ Thumbs.db
 *.log
 
 # Local experiment helpers and research notes
-/tests/
+/tests/*
+!/tests/test_dataset_config.py
 /scripts/
 /docs/
 /generate_latex_table.py
